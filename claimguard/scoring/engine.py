@@ -44,13 +44,20 @@ def _blend_scores(rule_score: int, ml_score: Optional[int]) -> int:
     return max(0, min(100, blended))
 
 
-def _build_decision_reason(triggered_rules: list, final_score: int) -> str:
+def _build_decision_reason(triggered_rules: list, final_score: int, explanations: list[str]) -> str:
     """Short summary string for reviewers."""
-    if not triggered_rules:
+    if not triggered_rules and not explanations:
         return f"No fraud indicators detected (score {final_score})."
+
     labels = [r["label"] for r in triggered_rules[:3]]
     suffix = f" (+{len(triggered_rules) - 3} more)" if len(triggered_rules) > 3 else ""
-    return f"Score {final_score}: " + "; ".join(labels) + suffix
+    rule_part = f"Score {final_score}: " + "; ".join(labels) + suffix if labels else f"Score {final_score}:"
+    if explanations:
+        expl_text = "; ".join(explanations[:2])
+        if rule_part:
+            return f"{rule_part} ML reasons: {expl_text}"
+        return f"Score {final_score}: ML reasons: {expl_text}"
+    return rule_part
 
 
 def _sync_claim_json_ext(claim: Claim, score_obj: ClaimFraudScore) -> None:
@@ -80,9 +87,9 @@ def score_claim(claim: Claim, is_new: bool = True) -> ClaimFraudScore:
     vector = features_to_vector(features)
 
     rule_score, triggered = evaluate_rules(claim, features)
-    ml_score, model_version = anomaly_score(vector)
+    ml_score, model_version, explanations = anomaly_score(vector)
     final_score = _blend_scores(rule_score, ml_score)
-    reason = _build_decision_reason(triggered, final_score)
+    reason = _build_decision_reason(triggered, final_score, explanations)
 
     score_obj, _created = ClaimFraudScore.objects.update_or_create(
         claim=claim,

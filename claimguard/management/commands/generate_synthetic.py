@@ -15,6 +15,60 @@ from django.utils import timezone
 from insuree.models import Insuree
 
 
+def generate_training_fraud(template: Claim, insuree: Insuree, index: int, today):
+    """Generate a training fraud claim record with training-only fraud patterns."""
+    base_amount = float(template.claimed or 1000)
+    claimed = base_amount * random.uniform(4.0, 7.5)
+
+    # Training fraud is mostly late submission with inflated totals and
+    # repeated codes for the same insuree in a compact window.
+    date_from = today - timedelta(days=random.randint(30, 120))
+    date_claimed = date_from + timedelta(days=random.randint(45, 150))
+
+    if index % 7 == 0:
+        code = f"SYN-TRAIN-DUP-{index % 5:02d}"
+    else:
+        code = f"SYN-TRAIN-FRAUD-{index:04d}"
+
+    return {
+        "code": code,
+        "claimed": claimed,
+        "date_from": date_from,
+        "date_to": date_from,
+        "date_claimed": date_claimed,
+    }
+
+
+def generate_test_fraud(template: Claim, insuree: Insuree, index: int, today):
+    """Generate a held-out test fraud claim record with test-only fraud patterns."""
+    base_amount = float(template.claimed or 1000)
+
+    # Test fraud uses a different inflation range and different implausible
+    # service-code signaling than the training generator.
+    if random.random() < 0.5:
+        claimed = base_amount * random.uniform(10.0, 16.0)
+    else:
+        claimed = max(500, base_amount * random.uniform(1.8, 3.2))
+
+    date_from = today - timedelta(days=random.randint(10, 90))
+    date_claimed = date_from + timedelta(days=random.randint(0, 28))
+
+    if index % 8 == 0:
+        code = f"SYN-TEST-DUP-{index % 4:02d}"
+    elif index % 5 == 0:
+        code = f"SYN-TEST-IMPL-{index:04d}"
+    else:
+        code = f"SYN-TEST-FRAUD-{index:04d}"
+
+    return {
+        "code": code,
+        "claimed": claimed,
+        "date_from": date_from,
+        "date_to": date_from,
+        "date_claimed": date_claimed,
+    }
+
+
 class Command(BaseCommand):
     help = "Generate synthetic claims with fraud labels for ClaimGuard ML training."
 
@@ -31,10 +85,17 @@ class Command(BaseCommand):
             default=0.25,
             help="Fraction of claims that should look fraudulent (default 0.25).",
         )
+        parser.add_argument(
+            "--dataset",
+            choices=["train", "test"],
+            default="train",
+            help="Choose whether to generate training or held-out test fraud examples.",
+        )
 
     def handle(self, *args, **options):
         count = options["count"]
         fraud_ratio = options["fraud_ratio"]
+        dataset = options["dataset"]
         insurees = list(Insuree.objects.filter(validity_to__isnull=True)[:50])
         template = (
             Claim.objects.filter(
@@ -62,14 +123,18 @@ class Command(BaseCommand):
         for i in range(count):
             is_fraud = random.random() < fraud_ratio
             insuree = random.choice(insurees)
-            date_from = today - timedelta(days=random.randint(1, 180))
 
             if is_fraud:
-                # Fraud patterns: high value, late submission, duplicate code.
-                claimed = random.uniform(80000, 250000)
-                date_claimed = date_from + timedelta(days=random.randint(60, 200))
-                code = f"SYN-FRAUD-{i:04d}"
+                if dataset == "train":
+                    fraud_meta = generate_training_fraud(template, insuree, i, today)
+                else:
+                    fraud_meta = generate_test_fraud(template, insuree, i, today)
+                claimed = fraud_meta["claimed"]
+                date_from = fraud_meta["date_from"]
+                date_claimed = fraud_meta["date_claimed"]
+                code = fraud_meta["code"]
             else:
+                date_from = today - timedelta(days=random.randint(1, 180))
                 claimed = random.uniform(500, 15000)
                 date_claimed = date_from + timedelta(days=random.randint(0, 14))
                 code = f"SYN-LEGIT-{i:04d}"
@@ -91,6 +156,6 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 f"Created {created} synthetic claims "
-                f"(~{int(count * fraud_ratio)} fraudulent)."
+                f"(~{int(count * fraud_ratio)} fraudulent) for {dataset} dataset."
             )
         )
